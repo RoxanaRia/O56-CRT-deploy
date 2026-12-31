@@ -1,15 +1,33 @@
 name: Build & Deploy O56-CRT
 
+# Builds the private O56-CRT repository and deploys it to Cloudflare Pages.
+# With no payload it deploys `main` to project `o56-crt` (the original behaviour, unchanged).
+# A dispatch payload can pick another branch, project and deployment branch:
+#   client_payload: { "ref": "claude/crt-7b1e", "project": "o56-crt-claude-7b1e", "branch": "claude-7b1e" }
+
 on:
   repository_dispatch:
     types: [deploy-o56-crt]
   workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch or commit of O56-CRT to build"
+        required: false
+        default: "main"
+      project:
+        description: "Cloudflare Pages project name"
+        required: false
+        default: "o56-crt"
+      branch:
+        description: "Pages deployment branch (the project's production branch goes live)"
+        required: false
+        default: "main"
 
 permissions:
   contents: read
 
 concurrency:
-  group: deploy-o56-crt
+  group: deploy-${{ github.event.client_payload.project || inputs.project || 'o56-crt' }}
   cancel-in-progress: true
 
 jobs:
@@ -17,11 +35,34 @@ jobs:
     runs-on: ubuntu-latest
     if: github.actor == github.repository_owner
     steps:
+      - name: Resolve target
+        id: target
+        env:
+          EVENT: ${{ github.event_name }}
+          P_REF: ${{ github.event.client_payload.ref }}
+          P_PROJECT: ${{ github.event.client_payload.project }}
+          P_BRANCH: ${{ github.event.client_payload.branch }}
+          I_REF: ${{ inputs.ref }}
+          I_PROJECT: ${{ inputs.project }}
+          I_BRANCH: ${{ inputs.branch }}
+        run: |
+          if [ "$EVENT" = "repository_dispatch" ]; then
+            REF="${P_REF:-main}"; PROJECT="${P_PROJECT:-o56-crt}"; BRANCH="${P_BRANCH:-main}"
+          else
+            REF="${I_REF:-main}"; PROJECT="${I_PROJECT:-o56-crt}"; BRANCH="${I_BRANCH:-main}"
+          fi
+          case "$PROJECT" in ""|*[!a-z0-9-]*) echo "Bad project name: $PROJECT"; exit 1;; esac
+          case "$BRANCH" in ""|*[!A-Za-z0-9._-]*) echo "Bad deployment branch: $BRANCH"; exit 1;; esac
+          echo "ref=$REF" >> "$GITHUB_OUTPUT"
+          echo "project=$PROJECT" >> "$GITHUB_OUTPUT"
+          echo "branch=$BRANCH" >> "$GITHUB_OUTPUT"
+          echo "Deploying ref=$REF to project=$PROJECT, deployment branch=$BRANCH"
+
       - name: Check out private source
         uses: actions/checkout@v4
         with:
           repository: ${{ github.repository_owner }}/O56-CRT
-          ref: main
+          ref: ${{ steps.target.outputs.ref }}
           token: ${{ secrets.GH_SOURCE_TOKEN }}
           path: app
           persist-credentials: false
@@ -50,7 +91,7 @@ jobs:
           apiToken: ${{ secrets.CF_API_TOKEN }}
           accountId: ${{ secrets.CF_ACCOUNT_ID }}
           workingDirectory: app
-          command: pages deploy dist --project-name=o56-crt --branch=main --commit-dirty=true --commit-message="Automated build from private O56-CRT"
+          command: pages deploy dist --project-name=${{ steps.target.outputs.project }} --branch=${{ steps.target.outputs.branch }} --commit-dirty=true --commit-message="Automated build from private O56-CRT"
 
       - name: Clean up workspace
         if: always()
